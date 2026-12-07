@@ -71,7 +71,8 @@ lint: ## shellcheck the scripts and validate the policy templates
 	@command -v shellcheck >/dev/null || { echo "shellcheck is not installed"; exit 1; }
 	shellcheck bootstrap-account.sh check-policy.sh identity-center.sh lib/config.sh lib/github.sh
 	@for f in policies/*.json identity-center/*.json identity-center/policies/*.json identity-center/groups/*.json; do python3 -m json.tool "$$f" >/dev/null || { echo "invalid JSON: $$f"; exit 1; }; done
-	@python3 -m py_compile lib/render.py lib/outputs.py && rm -rf lib/__pycache__
+	@python3 lib/check_shared_statements.py
+	@python3 -m py_compile lib/render.py lib/outputs.py lib/check_shared_statements.py && rm -rf lib/__pycache__
 	@echo "lint: ok"
 
 test: lint ## lint, then dry-run with the example config (no AWS needed)
@@ -86,16 +87,19 @@ test: lint ## lint, then dry-run with the example config (no AWS needed)
 	@BOOTSTRAP_ENV=$(abspath bootstrap.env.example) CONFIGURE_GITHUB=false \
 	  AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null \
 	  ./bootstrap-account.sh --dry-run dev </dev/null | { ! grep 'Security group' >/dev/null; }
-	@plan=$$(AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_EC2_METADATA_DISABLED=true \
+	@plan=$$(BOOTSTRAP_ENV=$(abspath bootstrap.env.example) AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_EC2_METADATA_DISABLED=true \
+	  STATE_BUCKETS="example-terraform-state" SHARED_BUCKETS="example-shared-bucket" SHARED_BUCKET_PREFIX="example-org/" \
 	  ./identity-center.sh --dry-run </dev/null) && \
 	  groups=$$(ls identity-center/groups/*.json | wc -l | tr -d " ") && \
 	  assigns=$$(python3 -c 'import glob, json; print(sum(len(json.load(open(f)).get("assignments", [])) for f in glob.glob("identity-center/groups/*.json")))') && \
-	  { grep -c '^    create$$' <<<"$$plan" | grep -qx 5 || { echo "identity-center.sh --dry-run did not plan all five permission sets"; exit 1; }; } && \
+	  { grep -c '^    create$$' <<<"$$plan" | grep -qx 10 || { echo "identity-center.sh --dry-run did not plan all ten permission sets"; exit 1; }; } && \
+	  { grep -q 'arn:aws:s3:::example-shared-bucket/example-org/\*' <<<"$$plan" || { echo "identity-center.sh --dry-run did not render the shared-bucket placeholders"; exit 1; }; } && \
+	  { ! grep -q '{{' <<<"$$plan" || { echo "identity-center.sh --dry-run left a placeholder unrendered"; exit 1; }; } && \
 	  { grep -c '^    create group$$' <<<"$$plan" | grep -qx "$$groups" || { echo "identity-center.sh --dry-run did not plan every group"; exit 1; }; } && \
 	  { grep -c '^    assign ' <<<"$$plan" | grep -qx "$$assigns" || { echo "identity-center.sh --dry-run did not plan every assignment"; exit 1; }; }
 	@tmp=$$(mktemp -d) && python3 lib/outputs.py sample "$$tmp" && \
 	  { diff -r "$$tmp" examples || { echo "examples/ is stale: run make examples"; rm -rf "$$tmp"; exit 1; }; } && rm -rf "$$tmp"
-	@echo "test: ok — the dry runs rendered every document, the security group only when asked for, the five permission sets with every group and assignment, examples/ is current"
+	@echo "test: ok — the dry runs rendered every document, the security group only when asked for, the ten permission sets with every group and assignment, examples/ is current"
 
 clean: ## Remove local caches
 	rm -rf lib/__pycache__

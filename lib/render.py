@@ -13,12 +13,17 @@ Configuration comes from environment variables, which lib/config.sh sets:
   PLATFORM_ROLE_NAME, PLATFORM_POLICY_NAME
   APP_ROLE_NAME, APP_POLICY_NAME, APP_EXEC_ROLE_NAME, APP_EXEC_POLICY_NAME
   LAMBDA_ROLE_NAME                   resource names (an empty name is skipped)
+  DEVELOPER_BOUNDARY_NAME            the permissions boundary people's roles must carry
+  SHARED_BUCKETS, SHARED_BUCKET_PREFIX, SESSION_MANAGER_KMS_KEY_ARNS
+                                     Identity Center inline policies only (see sso-policy)
 
 Usage:
   render.py permissions ROLE     ROLE's permissions policy, guardrails included
   render.py trust ROLE           ROLE's GitHub OIDC trust policy (platform | app)
   render.py service-trust SVC    trust policy for an AWS service (lambda | cloudformation)
   render.py sim-input ROLE       ROLE's permissions split for the IAM policy simulator
+  render.py boundary             the developer permissions boundary (policies/developer-boundary.json)
+  render.py sso-policy FILE      an Identity Center inline policy, its {{LIST}} placeholders filled in
   render.py canonical FILE       FILE (or -) with sorted keys, for comparison
 
 ROLE is platform, app or app-exec.
@@ -78,8 +83,88 @@ def bootstrap_arns():
     policies = ["PLATFORM_POLICY_NAME", "APP_POLICY_NAME", "APP_EXEC_POLICY_NAME"]
     arns = [f"arn:aws:iam::*:role/{env(r)}" for r in roles if env(r)]
     arns += [f"arn:aws:iam::*:policy/{env(p)}" for p in policies if env(p)]
+    arns.append(f"arn:aws:iam::*:policy/{boundary_name()}")
     arns.append(f"arn:aws:iam::*:oidc-provider/{OIDC_HOST}")
     return arns
+
+
+def boundary_name():
+    return env("DEVELOPER_BOUNDARY_NAME") or "developer-boundary"
+
+
+def privileged_role_arns():
+    """Roles that a role made by a person may neither assume nor pass: the
+    bootstrap's deploy roles, the organization and Identity Center roles, Terraform's."""
+    names = [env(r) for r in ("PLATFORM_ROLE_NAME", "APP_ROLE_NAME", "APP_EXEC_ROLE_NAME") if env(r)]
+    names += ["OrganizationAccountAccessRole", "aws-reserved/*", "stacksets-exec-*",
+              "*terraform*", "*Terraform*", "cicd-*"]
+    return [f"arn:aws:iam::*:role/{n}" for n in names]
+
+
+def boundary():
+    """The permissions boundary every role a person creates must carry."""
+    doc = json.loads((POLICIES / "developer-boundary.json").read_text())
+    regions = env_list("ALLOWED_REGIONS")
+    if not regions:
+        sys.exit("render.py: ALLOWED_REGIONS is empty")
+    return substitute(doc, scalars={}, lists={
+        "ALLOWED_REGIONS": regions,
+        "PRIVILEGED_ROLE_ARNS": privileged_role_arns(),
+    })
+
+
+def sso_lists():
+    """What an Identity Center inline policy may name, from the configuration.
+    A permission set serves every account it is assigned in, so nothing here is
+    per account."""
+    state, shared = env_list("STATE_BUCKETS"), env_list("SHARED_BUCKETS")
+    prefix = env("SHARED_BUCKET_PREFIX")
+    return {
+        "STATE_BUCKET_ARNS": [f"arn:aws:s3:::{b}" for b in state],
+        "STATE_BUCKET_OBJECT_ARNS": [f"arn:aws:s3:::{b}/*" for b in state],
+        "SHARED_BUCKET_ARNS": [f"arn:aws:s3:::{b}" for b in shared],
+        "SHARED_BUCKET_OBJECT_ARNS": [f"arn:aws:s3:::{b}/*" for b in shared],
+        "SHARED_BUCKET_OWN_OBJECT_ARNS": [f"arn:aws:s3:::{b}/{prefix}*" for b in shared] if prefix else [],
+        "SHARED_BUCKET_OWN_PREFIXES": [f"{prefix}*"] if prefix and shared else [],
+        "SESSION_MANAGER_KMS_KEY_ARNS": env_list("SESSION_MANAGER_KMS_KEY_ARNS"),
+    }
+
+
+def splice(node, lists):
+    """Replace each "{{LIST}}" with that list's values. Inside a list they are
+    spliced in, so one Resource can combine several lists."""
+    if isinstance(node, dict):
+        return {k: splice(v, lists) for k, v in node.items()}
+    if isinstance(node, list):
+        out = []
+        for v in node:
+            name = v[2:-2] if isinstance(v, str) and v.startswith("{{") and v.endswith("}}") else None
+            out += lists[name] if name in lists else [splice(v, lists)]
+        return out
+    if isinstance(node, str) and node.startswith("{{") and node.endswith("}}") and node[2:-2] in lists:
+        return lists[node[2:-2]]
+    if isinstance(node, str) and "{{" in node:
+        sys.exit(f"render.py: unresolved placeholder in {node!r}")
+    return node
+
+
+def sso_policy(path):
+    """An Identity Center inline policy with its placeholders filled in. A statement
+    whose Resource or one of whose condition values comes out empty is dropped:
+    nothing is configured, so there is nothing to allow or deny. A NotResource that
+    comes out empty becomes Resource "*"."""
+    doc = splice(json.loads(Path(path).read_text()), sso_lists())
+    statements = []
+    for statement in doc["Statement"]:
+        if statement.get("NotResource") == []:
+            del statement["NotResource"]
+            statement["Resource"] = "*"
+        values = [v for c in statement.get("Condition", {}).values() for v in c.values()]
+        if statement.get("Resource") == [] or [] in values:
+            continue
+        statements.append(statement)
+    doc["Statement"] = statements
+    return doc
 
 
 def permissions(role):
@@ -191,7 +276,7 @@ def sim_input(role):
 
 
 def main(argv):
-    if len(argv) < 2 and argv[:1] != ["canonical"]:
+    if len(argv) < 2 and argv[:1] not in (["canonical"], ["boundary"]):
         sys.exit(__doc__)
     command, arg = argv[0], (argv[1] if len(argv) > 1 else "-")
     if command == "permissions":
@@ -200,6 +285,10 @@ def main(argv):
         print(json.dumps(trust(arg), indent=2))
     elif command == "service-trust":
         print(json.dumps(service_trust(arg), indent=2))
+    elif command == "boundary":
+        print(json.dumps(boundary(), indent=2))
+    elif command == "sso-policy":
+        print(json.dumps(sso_policy(arg), indent=2))
     elif command == "sim-input":
         print(json.dumps(sim_input(arg)))
     elif command == "canonical":

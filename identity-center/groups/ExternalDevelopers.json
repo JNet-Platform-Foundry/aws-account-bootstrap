@@ -1,0 +1,7 @@
+{
+  "description": "External developers and contractors: dev only, nothing in production, shared services or the network account.",
+  "notAlsoIn": ["Developers", "ProductionEngineers", "Platform", "Admins"],
+  "assignments": [
+    { "account": "Dev", "permissionSet": "ExternalDeveloper" }
+  ]
+}

@@ -15,6 +15,13 @@
 #                          older names: a group that does not exist yet takes over the
 #                          former group with the most members, renamed in place, and
 #                          the members of the other former groups are added to it.
+#                          "onlyMembers" names a config variable (ADMIN_MEMBERS) that
+#                          lists the user names allowed in the group; "notAlsoIn" lists
+#                          groups nobody in this one may also be in. The plan warns on
+#                          either; nothing is ever removed.
+#
+# Inline policies may name {{STATE_BUCKET_ARNS}} and the other lists lib/render.py
+# sso-policy fills in from bootstrap.env; a statement left naming nothing is dropped.
 #
 # Re-running it changes nothing that already matches. It never deletes a permission
 # set or a group, never removes an assignment, and never removes anyone from a group.
@@ -33,8 +40,11 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
 DEFS_DIR="${ROOT_DIR}/identity-center"
-die() { echo "error: $*" >&2; exit 1; }
 canonical() { python3 "${ROOT_DIR}/lib/render.py" canonical "$@"; }
+# bootstrap.env (or BOOTSTRAP_ENV) for STATE_BUCKETS, SHARED_BUCKETS, ADMIN_MEMBERS
+# and the rest; the environment wins, as for bootstrap-account.sh. It defines die too.
+# shellcheck source=lib/config.sh
+source "${ROOT_DIR}/lib/config.sh"
 
 DRY_RUN=0
 ASSUME_YES=0
@@ -42,7 +52,7 @@ for arg in "$@"; do
   case "${arg}" in
     --dry-run) DRY_RUN=1 ;;
     --yes|-y)  ASSUME_YES=1 ;;
-    -h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,38p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *)         die "unknown argument ${arg}" ;;
   esac
 done
@@ -60,11 +70,17 @@ WORK="$(mktemp -d)"; trap 'rm -rf "${WORK}"' EXIT
 #   groups       name <TAB> description
 #   formerly     group <TAB> an older name of it
 #   assignments  group <TAB> account or ou <TAB> account name or ID, or OU path <TAB> permission set
-python3 - "${DEFS_DIR}" "${WORK}" > "${WORK}/definitions" <<'PY'
+#   only_members group <TAB> config variable listing who may be in it
+#   not_also_in  group <TAB> a group nobody in it may also be in
+# Each inline policy is rendered to ${WORK}/policies/, and that is what is applied.
+python3 - "${DEFS_DIR}" "${WORK}" "${ROOT_DIR}/lib" > "${WORK}/definitions" <<'PY'
 import json, re, sys
 from pathlib import Path
 
 defs, work = Path(sys.argv[1]), Path(sys.argv[2])
+sys.path.insert(0, sys.argv[3])
+from render import sso_policy  # noqa: E402
+(work / "policies").mkdir()
 problems, names = [], set()
 for s in json.load(open(defs / "permission-sets.json"))["permissionSets"]:
     name = s.get("name", "")
@@ -87,8 +103,10 @@ for s in json.load(open(defs / "permission-sets.json"))["permissionSets"]:
     inline = s.get("inlinePolicy")
     if inline:
         try:
-            json.load(open(defs / inline))
-            size = len("".join(open(defs / inline).read().split()))
+            rendered = json.dumps(sso_policy(defs / inline), indent=2) + "\n"
+            (work / inline).parent.mkdir(parents=True, exist_ok=True)
+            (work / inline).write_text(rendered)
+            size = len("".join(rendered.split()))
             if size > 10240:  # Identity Center's limit, whitespace not counted
                 problems.append(f"{name}: inline policy {inline} is {size} characters; the limit is 10240")
         except (OSError, ValueError) as e:
@@ -99,7 +117,7 @@ for s in json.load(open(defs / "permission-sets.json"))["permissionSets"]:
 if problems:
     sys.exit("identity-center/permission-sets.json:\n  " + "\n  ".join(problems))
 
-groups, assignments, formerly = [], [], []
+groups, assignments, formerly, only_members, not_also_in = [], [], [], [], []
 files = {p.stem for p in (defs / "groups").glob("*.json")}
 for path in sorted((defs / "groups").glob("*.json")):
     where, group = f"identity-center/groups/{path.name}", path.stem
@@ -127,6 +145,21 @@ for path in sorted((defs / "groups").glob("*.json")):
             problems.append(f"{where}: formerly {name} is claimed by more than one group")
         else:
             formerly.append((group, name))
+    var = g.get("onlyMembers")
+    if var is not None:
+        if not isinstance(var, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]*", var):
+            problems.append(f"{where}: onlyMembers names a config variable, like ADMIN_MEMBERS")
+        else:
+            only_members.append(f"{group}\t{var}")
+    others = g.get("notAlsoIn", [])
+    if not isinstance(others, list):
+        problems.append(f"{where}: notAlsoIn is a list of group names")
+        others = []
+    for other in others:
+        if other not in files or other == group:
+            problems.append(f"{where}: notAlsoIn {other!r} is not another group with a file")
+        else:
+            not_also_in.append(f"{group}\t{other}")
     seen = set()
     for a in g.get("assignments", []):
         targets = [(k, str(a[k]).strip().strip("/")) for k in ("account", "ou") if k in a]
@@ -146,6 +179,8 @@ for path in sorted((defs / "groups").glob("*.json")):
 (work / "groups").write_text("".join(f"{l}\n" for l in groups))
 (work / "assignments").write_text("".join(f"{l}\n" for l in assignments))
 (work / "formerly").write_text("".join(f"{g}\t{n}\n" for g, n in formerly))
+(work / "only_members").write_text("".join(f"{l}\n" for l in only_members))
+(work / "not_also_in").write_text("".join(f"{l}\n" for l in not_also_in))
 if problems:
     sys.exit("identity-center/groups:\n  " + "\n  ".join(problems))
 PY
@@ -356,7 +391,7 @@ sync_set() {  # sync_set <name> <duration> <inline> <managed> <description>
   local name="$1" duration="$2" inline="$3" managed="$4" description="$5"
   local arn now_managed="" now_inline="" policy="" before="${CHANGES}" accounts="" p
   [[ "${managed}" == "-" ]] && managed=""
-  [[ "${inline}" != "-" ]] && policy="${DEFS_DIR}/${inline}"
+  [[ "${inline}" != "-" ]] && policy="${WORK}/${inline}"   # as rendered
   arn="$(existing_arn "${name}")"
   local ps=(--instance-arn "${INSTANCE}" --permission-set-arn "${arn}")
 
@@ -535,10 +570,55 @@ run_phase() {
   done 3< "${WORK}/groups"
 }
 
+# --- Membership: reported, never changed -----------------------------------------
+member_names() {  # member_names <group ID>: the user names in it, one per line
+  local user
+  while read -r -u 7 user; do
+    ids describe-user --identity-store-id "${IDENTITY_STORE}" --user-id "${user}" \
+      --query UserName --output text
+  done 7< <(member_ids "$1")
+}
+
+check_membership() {
+  local group var allowed gid name other ogid warnings=0
+  [[ -s "${WORK}/only_members" || -s "${WORK}/not_also_in" ]] || return 0
+  echo; echo "Membership  (warnings only: nothing here adds or removes anyone)"
+  if (( ! HAVE_CREDENTIALS )); then echo "  not checked: no credentials"; return 0; fi
+  # Groups only these people may be in
+  while IFS=$'\t' read -r -u 3 group var; do
+    gid="$(group_id "${group}")"
+    [[ -z "${gid}" ]] && continue
+    allowed="${!var:-}"
+    if [[ -z "${allowed}" ]]; then
+      echo "  WARNING: ${var} is not set in ${CONFIG_FILE}, so nobody is expected in ${group}"
+      warnings=$((warnings + 1))
+    fi
+    while read -r -u 4 name; do
+      [[ -z "${name}" || "${name}" == "None" ]] && continue
+      if ! has "${allowed}" "${name}"; then
+        echo "  WARNING: ${name} is in ${group} but not in ${var}; remove them by hand if that is wrong"
+        warnings=$((warnings + 1))
+      fi
+    done 4< <(member_names "${gid}")
+  done 3< "${WORK}/only_members"
+  # Groups nobody may be in together
+  while IFS=$'\t' read -r -u 3 group other; do
+    gid="$(group_id "${group}")" ogid="$(group_id "${other}")"
+    [[ -z "${gid}" || -z "${ogid}" ]] && continue
+    while read -r -u 4 name; do
+      [[ -z "${name}" || "${name}" == "None" ]] && continue
+      echo "  WARNING: ${name} is in both ${group} and ${other}; ${other} gives them more than ${group} is meant to"
+      warnings=$((warnings + 1))
+    done 4< <(comm -12 <(member_names "${gid}" | sort) <(member_names "${ogid}" | sort))
+  done 3< "${WORK}/not_also_in"
+  (( warnings )) || echo "  ok"
+}
+
 echo
 echo "IAM Identity Center ${INSTANCE}"
 echo "  account ${ACCOUNT_ID}${SSO_REGION:+, region ${SSO_REGION}}, identity store ${IDENTITY_STORE}"
 run_phase
+check_membership
 
 others="$(cut -f1 "${WORK}/existing" | grep -vxF -f <(cut -f1 "${WORK}/definitions") | tr '\n' ' ' || true)"
 [[ -n "${others}" ]] && { echo; echo "  Permission sets not managed here, left as they are: ${others}"; }
@@ -551,11 +631,10 @@ fi
 if (( DRY_RUN )); then
   while IFS=$'\t' read -r -u 3 _ _ inline _ _; do
     [[ "${inline}" == "-" ]] && continue
-    echo; echo "── ${inline}"; cat "${DEFS_DIR}/${inline}"
-    [[ -z "$(tail -c 1 "${DEFS_DIR}/${inline}")" ]] || echo   # a file without a final newline
+    echo; echo "── ${inline}  (as rendered)"; cat "${WORK}/${inline}"
     if (( HAVE_CREDENTIALS )); then
       findings="$(aws accessanalyzer validate-policy --policy-type IDENTITY_POLICY \
-        --policy-document "file://${DEFS_DIR}/${inline}" \
+        --policy-document "file://${WORK}/${inline}" \
         --query 'findings[].[findingType,issueCode]' --output text 2>&1 || true)"
       echo "   Access Analyzer: ${findings:-no findings}" | sed '2,$s/^/                    /'
     fi

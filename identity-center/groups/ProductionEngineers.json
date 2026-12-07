@@ -1,0 +1,9 @@
+{
+  "description": "Production engineers: full access in dev, operate production and shared services, read-only in the network account with the bastion.",
+  "assignments": [
+    { "account": "Dev", "permissionSet": "DeveloperFullAccess" },
+    { "account": "Production", "permissionSet": "ProductionEngineer" },
+    { "account": "Shared-Services", "permissionSet": "ProductionEngineer" },
+    { "account": "Network", "permissionSet": "NetworkingEngineer" }
+  ]
+}

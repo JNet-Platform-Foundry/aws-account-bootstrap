@@ -1,7 +1,10 @@
 {
   "description": "Platform team: runs the infrastructure Terraform manages.",
+  "onlyMembers": "ADMIN_MEMBERS",
   "assignments": [
     { "account": "Dev", "permissionSet": "PlatformOps" },
-    { "account": "Production", "permissionSet": "PlatformOps" }
+    { "account": "Production", "permissionSet": "PlatformOps" },
+    { "account": "Shared-Services", "permissionSet": "PlatformOps" },
+    { "account": "Network", "permissionSet": "PlatformOps" }
   ]
 }

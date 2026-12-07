@@ -1,8 +1,10 @@
 {
-  "description": "Developers: full access in dev, read-only in production.",
+  "description": "Developers: full access in dev, read-only in production, limited in shared services, the bastion only in the network account.",
   "formerly": ["Developer", "DeveloperFullAccess"],
   "assignments": [
     { "account": "Dev", "permissionSet": "DeveloperFullAccess" },
-    { "account": "Production", "permissionSet": "DeveloperReadOnly" }
+    { "account": "Production", "permissionSet": "DeveloperReadOnly" },
+    { "account": "Shared-Services", "permissionSet": "SharedServicesDeveloper" },
+    { "account": "Network", "permissionSet": "BastionUser" }
   ]
 }
