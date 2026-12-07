@@ -14,14 +14,18 @@ The account is the boundary everything here relies on: a deploy role, a permissi
 and a leaked credential each reach one account and no further. So the organization
 needs **at least three accounts**, and dev and production are never the same one:
 
-| Account        | Holds                                                        | Workloads   |
-| -------------- | ------------------------------------------------------------ | ----------- |
-| **Management** | AWS Organizations, IAM Identity Center, consolidated billing | None — ever |
-| **dev**        | Everything developers build and break                        | Yes         |
-| **production** | What customers use                                           | Yes         |
+| Account             | Holds                                                                     | Workloads   |
+| ------------------- | ------------------------------------------------------------------------- | ----------- |
+| **Management**      | AWS Organizations, IAM Identity Center, consolidated billing              | None — ever |
+| **dev**             | Everything developers build and break                                     | Yes         |
+| **production**      | What customers use                                                        | Yes         |
+| **shared services** | (optional) Services every environment uses: OpenSearch, a database, DNS   | Shared      |
+| **network**         | (optional) Transit gateway, egress, and the bastion host                  | No          |
 
-Staging, a shared-services or a network account are added the same way when you need
-them; dev and production are the minimum. Each workload account is bootstrapped on its
+Staging is added the same way when you need it; dev and production are the minimum.
+The group files in this repository also assign a shared-services and a network account
+(named `Shared-Services` and `Network` in AWS Organizations); delete those lines if you
+have neither. Each workload account is bootstrapped on its
 own (step 2) and maps to the GitHub environment of the same name, so a `production`
 deploy can only ever reach the production account.
 
@@ -57,12 +61,18 @@ OU, so give a new account the same assignments as the others in its OU — a lin
 named by its OU, `Management`, because its name is whatever the organization was created
 with:
 
-| Group        | Dev                   | Production          | Management (OU)       |
-| ------------ | --------------------- | ------------------- | --------------------- |
-| `Developers` | `DeveloperFullAccess` | `DeveloperReadOnly` | —                     |
-| `Platform`   | `PlatformOps`         | `PlatformOps`       | —                     |
-| `Admins`     | —                     | —                   | `AdministratorAccess` |
-| `Billing`    | —                     | —                   | `BillingManagement`   |
+| Group                 | Dev                   | Production           | Shared services           | Network              | Management (OU)       |
+| --------------------- | --------------------- | -------------------- | ------------------------- | -------------------- | --------------------- |
+| `Admins`              | —                     | —                    | —                         | —                    | `AdministratorAccess` |
+| `Platform`            | `PlatformOps`         | `PlatformOps`        | `PlatformOps`             | `PlatformOps`        | —                     |
+| `ProductionEngineers` | `DeveloperFullAccess` | `ProductionEngineer` | `ProductionEngineer`      | `NetworkingEngineer` | —                     |
+| `Developers`          | `DeveloperFullAccess` | `DeveloperReadOnly`  | `SharedServicesDeveloper` | `BastionUser`        | —                     |
+| `ExternalDevelopers`  | `ExternalDeveloper`   | —                    | —                         | —                    | —                     |
+| `Billing`             | —                     | —                    | —                         | —                    | `BillingManagement`   |
+
+`Admins` and `Platform` are meant for one or two people (`ADMIN_MEMBERS`), and nobody in
+`ExternalDevelopers` should be in any internal group; `make sso-plan` warns about both (see
+[Membership warnings](#membership-warnings)).
 
 This repository creates neither accounts nor OUs nor SCPs. Make them once, in the
 management account, in **AWS Organizations → AWS accounts**, or with the CLI:
@@ -127,33 +137,109 @@ script, [`identity-center.sh`](identity-center.sh), creates all three from the f
 management account gets no deploy roles — see [Why not a hub account](#why-not-a-hub-account) —
 and everything after this section is about the other accounts.
 
-There are five permission sets, defined in
+There are ten permission sets, defined in
 [`identity-center/permission-sets.json`](identity-center/permission-sets.json):
 
-| Permission set        | AWS managed policies               | Inline policy ([`identity-center/policies/`](identity-center/policies/))                                                                                                                                                                                               | Session |
-| --------------------- | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| `AdministratorAccess` | `AdministratorAccess`              | —                                                                                                                                                                                                                                                                      | 1 hour  |
-| `PlatformOps`         | `PowerUserAccess`, `IAMFullAccess` | **Deny** access keys and console passwords, changes to the Identity Center and organization access roles, turning off security tooling, deleting backups or KMS keys, billing changes, long-term purchases                                                             | 8 hours |
-| `DeveloperFullAccess` | `PowerUserAccess`                  | IAM read; `PassRole` for any role but the privileged ones; **deny** the privileged roles, networking changes, large instance / database / cache sizes, expensive services, Identity Center changes, turning off security tooling, billing changes, long-term purchases | 8 hours |
-| `DeveloperReadOnly`   | `ReadOnlyAccess`                   | **Deny** reading secret values                                                                                                                                                                                                                                         | 8 hours |
-| `BillingManagement`   | `job-function/Billing`             | Read-only view of the organization's accounts and OUs                                                                                                                                                                                                                  | 8 hours |
+| Permission set            | AWS managed policies               | Inline policy ([`identity-center/policies/`](identity-center/policies/))                                                                                                                                                                                                                             | Session |
+| ------------------------- | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `AdministratorAccess`     | `AdministratorAccess`              | —                                                                                                                                                                                                                                                                                                    | 1 hour  |
+| `PlatformOps`             | `PowerUserAccess`, `IAMFullAccess` | Organization reads; **deny** IAM users outside `/service/`, access keys and console passwords, changes to the Identity Center and organization access roles, turning off security tooling, deleting backups or KMS keys, billing changes, long-term purchases                                         | 8 hours |
+| `ProductionEngineer`      | `PowerUserAccess`                  | IAM read; roles and policies only with `developer-boundary`; **deny** IAM users, hosted zones, NS/SOA records and DNSSEC, deleting critical resources, OpenSearch domain config, protected bucket policies, the deploy and Terraform roles, Identity Center, security tooling, billing, long-term purchases | 8 hours |
+| `DeveloperFullAccess`     | `PowerUserAccess`                  | IAM read; roles and policies only with `developer-boundary`; `PassRole` for any role but the privileged ones; **deny** IAM users, the privileged roles, networking changes, large instance / database / cache sizes, expensive services, Identity Center changes, turning off security tooling, billing changes, long-term purchases | 8 hours |
+| `ExternalDeveloper`       | `PowerUserAccess`                  | `DeveloperFullAccess` without any IAM write; **deny** secret values, passing `app-cfn-exec-role`, making data public, sharing snapshots or images outside the account                                                                                                                              | 4 hours |
+| `DeveloperReadOnly`       | `ReadOnlyAccess`                   | **Deny** reading secret values: `GetSecretValue`, and decrypting SecureString parameters                                                                                                                                                                                                             | 8 hours |
+| `SharedServicesDeveloper` | —                                  | Allow-list: use OpenSearch without administering it; read RDS, CloudWatch, S3 (not the state buckets) and Secrets Manager                                                                                                                                                                           | 8 hours |
+| `BastionUser`             | —                                  | Allow-list: start the instance tagged `Role=bastion`, Session Manager to it, end your own sessions                                                                                                                                                                                                  | 8 hours |
+| `NetworkingEngineer`      | `ReadOnlyAccess`                   | The `BastionUser` statements; **deny** reading secret values                                                                                                                                                                                                                                         | 8 hours |
+| `BillingManagement`       | `job-function/Billing`             | Read-only view of the organization's accounts and OUs                                                                                                                                                                                                                                                | 8 hours |
+
+An inline policy is at most 10,240 characters, not counting whitespace; the plan prints
+each one's size. Some name `{{STATE_BUCKET_ARNS}}` and similar placeholders, filled in from
+`bootstrap.env` (see [Configuration](#configuration)); a statement whose list comes out
+empty is left out. The `Bastion*` and secret-value statements are kept word for word in
+every policy that uses them, and `make lint` fails if the copies drift.
 
 "Long-term purchases" are Savings Plans, reserved capacity (EC2, RDS, ElastiCache,
 Redshift, OpenSearch, DynamoDB), Shield Advanced and Marketplace subscriptions — each
 commits the company to a bill for a year or more. `AdministratorAccess` can still make
 them.
 
-`PlatformOps` is the platform team's role in dev and production alike: it is what Terraform runs as
-from a laptop, and what `make apply` runs as, since `DeveloperFullAccess` can only read IAM. It is for
+`PlatformOps` is the platform team's role in every workload account: it is what Terraform runs as
+from a laptop, and what `make apply` runs as, since nothing else may create or change the
+deploy roles and `developer-boundary`. It is for
 running production, networking included: VPCs, subnets,
-routes, NAT and transit gateways, VPN, Direct Connect, DNS, and IAM. What it cannot do is
-the irreversible or the out-of-band: create access keys or console passwords, change the
-roles Identity Center and AWS Organizations sign in through, turn off the security tooling,
+routes, NAT and transit gateways, VPN, Direct Connect, DNS — the only human path to creating
+or deleting a hosted zone — and IAM. What it cannot do is
+the irreversible or the out-of-band: create an IAM user outside the `/service/` path, create
+access keys or console passwords, change the
+roles Identity Center and AWS Organizations sign in through, stop or delete a trail or
+turn off the other security tooling,
 or delete backups — AWS Backup vaults and recovery points, RDS and DynamoDB snapshots and
-backups — or schedule a KMS key for deletion. Those go through `AdministratorAccess`.
+backups — or schedule a KMS key for deletion. Those go through `AdministratorAccess`, which
+is assigned in the management account only; routine Terraform plans and applies never
+need it.
 
-`DeveloperFullAccess` is for **dev accounts only**: every service, but nothing written in
-IAM, and nothing that changes the network or runs up a large bill. The network is the
+`ProductionEngineer` operates production and shared services without being able to
+destroy them. On top of `PowerUserAccess` it may create roles and policies the same
+boundary-gated way as `DeveloperFullAccess` (below). It manages DNS **records** in existing
+zones — A, AAAA, CNAME, alias, TXT, MX, CAA, SRV — but not `NS` or `SOA` records, which
+control delegation, and not the hosted-zone lifecycle, VPC associations, DNSSEC or
+delegation sets. It cannot delete certificates, KMS keys (or disable them), RDS instances,
+clusters and snapshots, DynamoDB tables and backups, buckets, Cognito user pools, CloudFront
+distributions, secrets, AWS Backup vaults and recovery points, VPCs, subnets, transit
+gateways, or OpenSearch domains and Serverless collections. It cannot change an OpenSearch
+domain's configuration — its access policy, which other organizations may be granted
+through, is part of it — nor an OpenSearch Serverless access or security policy, nor the
+policy, ACL or versioning of `STATE_BUCKETS` and `SHARED_BUCKETS`. It can neither assume,
+pass nor change `platform-deploy-role`, `app-deploy-role`, `app-cfn-exec-role` or any
+`*terraform*` role: Terraform is Platform's.
+
+`ExternalDeveloper` is `DeveloperFullAccess` for people outside the company, in **dev
+only**: no IAM writes at all (they deploy through the pipelines, or ask), no secret values
+(`GetSecretValue`, or decrypting a SecureString parameter), no passing `app-cfn-exec-role`
+to CloudFormation — the indirect way to create roles described below — no making a bucket
+or object public, and no sharing an EBS or RDS snapshot or an AMI outside the account.
+Sessions last 4 hours.
+
+`SharedServicesDeveloper` has no managed policy: everything not listed is denied. Developers
+use OpenSearch — the data plane (`es:ESHttp*`: index, search, `_bulk`, their own indices,
+aliases and templates) and Dashboards, and OpenSearch Serverless collections — but cannot
+create, delete, reconfigure, upgrade or tag a domain, manage its connections, VPC
+endpoints or packages, or reach `_plugins/_security`, `_opendistro/_security`,
+`_cluster/settings` or `_snapshot` through it. If the domain uses fine-grained access
+control, map the `AWSReservedSSO_SharedServicesDeveloper_*` role to a non-admin backend
+role too; IAM alone does not stop an `all_access` mapping. RDS, CloudWatch (metrics, logs,
+Logs Insights, X-Ray), S3 and Secrets Manager are read-only; S3 objects in `STATE_BUCKETS`
+are denied, since state holds secrets, and in `SHARED_BUCKETS` only `SHARED_BUCKET_PREFIX`
+is readable. Secret values are readable, and KMS decrypts only through Secrets Manager.
+Developers reach the database through the bastion, with those credentials: there is no
+`rds-db:connect`.
+
+`BastionUser` and `NetworkingEngineer` are for the network account. `BastionUser` may only
+find, start and connect to the instance tagged `Role=bastion`, through **Session Manager**:
+no SSH, no stopping, rebooting, terminating or modifying it, no security-group changes, and
+nothing else in the account. Sessions are limited to port forwarding
+(`AWS-StartPortForwardingSessionToRemoteHost`), `AWS-StartInteractiveCommand` and the
+default shell, and each person can resume or end only the sessions they started.
+`NetworkingEngineer` adds the same statements to `ReadOnlyAccess`, and denies secret values.
+The bastion should stop itself when idle (a nightly EventBridge Scheduler stop, say): these
+sets can start it but not stop it.
+
+```bash
+# The bastion: start it, then forward a local port to the database through it
+aws ec2 start-instances --instance-ids <bastion-id> --profile network-bastion
+aws ssm start-session --target <bastion-id> --document-name AWS-StartPortForwardingSessionToRemoteHost \
+  --parameters host=<database-endpoint>,portNumber=5432,localPortNumber=5432 --profile network-bastion
+psql -h localhost -p 5432 -U <user> <database>      # in another terminal
+```
+
+It needs the Session Manager plugin for the AWS CLI. The bastion itself needs the SSM agent,
+an instance profile with `AmazonSSMManagedInstanceCore`, no public IP and no inbound port
+22; a route to the database; and the database's security group open to the bastion on the
+database port.
+
+`DeveloperFullAccess` is for **dev accounts only**: every service, IAM only within
+`developer-boundary`, and nothing that changes the network or runs up a large bill. The network is the
 platform's — developers use the VPCs, subnets and DNS zones Terraform made, and can
 create security groups, load balancers and DNS records in them, but cannot create or
 change a VPC, subnet, route, NAT, internet or transit gateway, VPN, endpoint, network ACL,
@@ -179,11 +265,32 @@ names, add them to [`DeveloperFullAccess.json`](identity-center/policies/Develop
 Passing a role is using its permissions, so **a role with `AdministratorAccess` that a
 service can assume makes every developer an administrator** — keep none.
 
-New roles come from templates, never by hand. A SAM deploy from a laptop works the way CI
-does: pass `--role-arn` for `app-cfn-exec-role` (or set `role_arn` in `samconfig.toml`)
-and CloudFormation creates the function roles; without it, the deploy fails at the first
-role. Console wizards that offer to "create a new role" fail the same way — pick an
-existing one.
+Developers can create roles themselves, but **only roles that carry the `developer-boundary`
+permissions boundary**, which [`bootstrap-account.sh`](bootstrap-account.sh) creates in each
+workload account from [`policies/developer-boundary.json`](policies/developer-boundary.json).
+`CreateRole`, `PutRolePolicy`, `DeleteRolePolicy`, `AttachRolePolicy`, `DetachRolePolicy` and
+`PutRolePermissionsBoundary` are allowed only when the boundary is `developer-boundary`; removing a
+boundary, or setting another one, is denied, and so is attaching `AdministratorAccess`,
+`PowerUserAccess` or `IAMFullAccess`. The boundary caps whatever the role is given at
+roughly `PowerUserAccess`, with IAM read-only, passing roles only to the usual compute and
+integration services, never assuming or passing the deploy, Terraform, organization or Identity Center
+roles, and nothing outside `ALLOWED_REGIONS`. So a role a developer makes can never do more
+than the developer. In SAM, set `PermissionsBoundary` under `Globals: Function`; in the CDK,
+`PermissionsBoundary.of(app).apply(...)`. Customer managed policies may be created, versioned and
+deleted under the `/developer/` path only, so no policy the platform owns can be rewritten;
+inline role policies (what SAM and the CDK make by default) need no path. `DeleteRole`,
+`TagRole`, `UntagRole` and `UpdateRoleDescription` work on any role but the privileged ones
+and `app-cfn-exec-role`: IAM has no condition key that tells whether the role being deleted
+carries a boundary. A role's trust policy cannot be changed (`UpdateAssumeRolePolicy`), since
+that would let anyone assume a role without the boundary; delete and recreate it instead.
+IAM users, access keys and console passwords are denied. Until `make apply` has run in an
+account, it has no `developer-boundary`, and nobody but Platform can create a role there —
+so run it in every account `DeveloperFullAccess` or `ProductionEngineer` is assigned in,
+shared services included once it is bootstrapped.
+
+A SAM deploy from a laptop can still work the way CI does: pass `--role-arn` for
+`app-cfn-exec-role` (or set `role_arn` in `samconfig.toml`) and CloudFormation creates the
+function roles with that role's permissions, not the developer's.
 
 It also cannot create or change an IAM Identity Center instance, or stop or weaken CloudTrail,
 GuardDuty, Security Hub, AWS Config or IAM Access Analyzer, or change billing, payment
@@ -201,10 +308,12 @@ like the management account (the `Admins` file below); `Developers` names its ac
 
 ```json
 {
-  "description": "Developers: full access in dev, read-only in production.",
+  "description": "Developers: full access in dev, read-only in production, limited in shared services, the bastion only in the network account.",
   "assignments": [
     { "account": "Dev", "permissionSet": "DeveloperFullAccess" },
-    { "account": "Production", "permissionSet": "DeveloperReadOnly" }
+    { "account": "Production", "permissionSet": "DeveloperReadOnly" },
+    { "account": "Shared-Services", "permissionSet": "SharedServicesDeveloper" },
+    { "account": "Network", "permissionSet": "BastionUser" }
   ]
 }
 ```
@@ -240,6 +349,33 @@ re-provisioned wherever it is assigned.
 Groups**) or in your identity provider. If Identity Center takes its users and groups from
 an external identity provider (Okta, Entra ID, Google Workspace), the groups come from it
 too: create them there, let them sync, and the script finds them by name.
+
+#### Membership warnings
+
+Membership is not managed here, but the plan checks it, and **warns without changing
+anything**:
+
+- A group with `"onlyMembers": "ADMIN_MEMBERS"` (`Admins` and `Platform`) may hold only the
+  Identity Center user names listed in that config variable. Anyone else is reported, and so
+  is the group itself while the variable is empty.
+- A group with `"notAlsoIn"` (`ExternalDevelopers`) may share nobody with the groups listed.
+  An external developer who is also in `Developers`, `ProductionEngineers`, `Platform` or
+  `Admins` would reach production, shared services or the network account.
+
+```json
+{
+  "description": "External developers and contractors: dev only, nothing in production, shared services or the network account.",
+  "notAlsoIn": ["Developers", "ProductionEngineers", "Platform", "Admins"],
+  "assignments": [
+    { "account": "Dev", "permissionSet": "ExternalDeveloper" }
+  ]
+}
+```
+
+Remove anyone the warnings name by hand, in **IAM Identity Center → Groups** or your
+identity provider. The plan also lists every assignment a group has in AWS that its file
+does not — an `AdministratorAccess` assignment outside the management account, say — and
+leaves it for you to remove by hand.
 
 ### Creating them
 
@@ -298,6 +434,7 @@ subnet, no bucket, no function.
 | **App deploy** role         | `app-deploy-role`                     | GitHub OIDC: `APP_REPOS` in the named environments      | `app-deploy-policy` — drive CloudFormation stacks, upload SAM artifacts, pass the execution role. **Cannot create a function, role or queue itself** |
 | **App execution** role      | `app-cfn-exec-role`                   | `cloudformation.amazonaws.com`, this account only       | `app-cfn-exec-policy` — the resources your application templates declare                                                                             |
 | Test Lambda role (optional) | `lambda-test-role`                    | `lambda.amazonaws.com`, this account only               | `AWSLambdaBasicExecutionRole` — write logs, nothing else                                                                                             |
+| **Developer boundary**      | `developer-boundary` (managed policy) | — attached to nothing here                              | The permissions boundary every role a person creates must carry; the Identity Center permission sets refuse any other                                |
 
 | Security group (optional) | `app-default-sg` | VPC-attached functions, via their `VpcConfig` | All egress, no ingress. Published to SSM with the VPC's subnets — see below |
 
@@ -451,6 +588,17 @@ accounts, and the AWS Organizations management account is never in the path.
   branch restrictions — are what gate a deploy.** A job without `environment:` gets a
   branch-based subject and is refused.
 - **Humans** use their own SSO session in the account. Nothing is assumed on top of it.
+  What that session may do is set by the group's permission set in that account, in five
+  tiers: `Admins` (management account only), `Platform` (everything Terraform needs, in
+  every workload account), `ProductionEngineers` (operate production and shared services,
+  destroy nothing critical), `Developers` (build in dev, read production, use shared
+  services, the bastion) and `ExternalDevelopers` (dev only). See
+  [Groups and assignments](#groups-and-assignments).
+- **Roles people create** carry `developer-boundary`, so nothing a developer builds can do
+  more than the developer, and none of it can reach the deploy or Terraform roles.
+- **Databases** in shared services stay private. People reach them through the bastion in
+  the network account, over Session Manager: no public endpoint, no inbound port, no SSH
+  keys, and every session is in CloudTrail under the person's own identity.
 
 ### Why not a hub account
 
@@ -657,7 +805,12 @@ environment, which wins.
 | `APP_REPOS`                                   | empty                              | Repositories that may assume the app deploy role. Empty: no app roles |
 | `APP_ENVIRONMENTS`                            | the script's arguments             | GitHub environments for the app deploy role                           |
 | `ALLOWED_REGIONS`                             | `us-east-1`                        | Regions every role may act in; global services are exempt             |
-| `STATE_BUCKETS`                               | empty                              | State buckets no role may delete, re-policy or un-version             |
+| `STATE_BUCKETS`                               | empty                              | State buckets no role may delete, re-policy or un-version; `ProductionEngineer` may not re-policy them, `SharedServicesDeveloper` may not read them |
+| `SHARED_BUCKETS`                              | empty                              | Identity Center: buckets shared with other organizations. Only Platform may change their policies |
+| `SHARED_BUCKET_PREFIX`                        | empty                              | Identity Center: the prefix `SharedServicesDeveloper` may list and read in `SHARED_BUCKETS`; empty: none |
+| `SESSION_MANAGER_KMS_KEY_ARNS`                | empty                              | Identity Center: KMS keys Session Manager encrypts sessions with, if any |
+| `ADMIN_MEMBERS`                               | empty                              | Identity Center: user names allowed in `Admins` and `Platform`; the plan warns about anyone else |
+| `DEVELOPER_BOUNDARY_NAME`                     | `developer-boundary`               | The permissions boundary policy. Also named in `identity-center/policies/`: rename both |
 | `PLATFORM_ROLE_NAME` / `PLATFORM_POLICY_NAME` | `platform-deploy-role` / `-policy` |                                                                       |
 | `APP_ROLE_NAME` / `APP_POLICY_NAME`           | `app-deploy-role` / `-policy`      |                                                                       |
 | `APP_EXEC_ROLE_NAME` / `APP_EXEC_POLICY_NAME` | `app-cfn-exec-role` / `-policy`    |                                                                       |
@@ -703,7 +856,7 @@ names above. `--dry-run` prints every rendered document.
 | Statement                   | Effect                                                                                |
 | --------------------------- | ------------------------------------------------------------------------------------- |
 | `DenyOutsideAllowedRegions` | **Deny** every regional call outside `ALLOWED_REGIONS`                                |
-| `DenyTouchingTheBootstrap`  | **Deny** changes to every role and policy listed above, and the OIDC provider         |
+| `DenyTouchingTheBootstrap`  | **Deny** changes to every role and policy listed above, `developer-boundary` and the OIDC provider |
 | `DenyLongLivedCredentials`  | **Deny** access keys and console passwords                                            |
 | `DenyBreakingStateBuckets`  | **Deny** deleting, re-policying or un-versioning `STATE_BUCKETS` (omitted when empty) |
 

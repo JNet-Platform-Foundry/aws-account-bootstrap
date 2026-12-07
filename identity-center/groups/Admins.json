@@ -1,6 +1,7 @@
 {
   "description": "Account administrators and break-glass access.",
   "formerly": ["Administrators", "Admin"],
+  "onlyMembers": "ADMIN_MEMBERS",
   "assignments": [
     { "ou": "Management", "permissionSet": "AdministratorAccess" }
   ]

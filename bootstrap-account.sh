@@ -14,6 +14,9 @@
 #     app-cfn-exec-role       assumed by CloudFormation; creates the app resources
 #   Test
 #     lambda-test-role        logs-only role for hand-made Lambdas (optional)
+#   People
+#     developer-boundary      managed policy: the permissions boundary every role a
+#                             person creates must carry (Identity Center enforces it)
 #   Network — only when you answer yes (SECURITY_GROUP=yes)
 #     app-default-sg          security group for VPC-attached functions, in one
 #                             VPC: all egress, no ingress. Published to SSM:
@@ -58,7 +61,7 @@ for arg in "$@"; do
   case "${arg}" in
     --dry-run) DRY_RUN=1 ;;
     --yes|-y)  ASSUME_YES=1; INTERACTIVE=0 ;;   # unattended: never prompt
-    -h|--help) sed -n '2,46p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,49p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*)        die "unknown option ${arg}" ;;
     *)         env_args+=("${arg}") ;;
   esac
@@ -149,6 +152,7 @@ WORK="$(mktemp -d)"; trap 'rm -rf "${WORK}"' EXIT
 render permissions platform     > "${WORK}/platform-permissions.json"
 render trust platform           > "${WORK}/platform-trust.json"
 render service-trust lambda     > "${WORK}/lambda-trust.json"
+render boundary                 > "${WORK}/boundary-permissions.json"
 if (( WITH_APPS )); then
   render permissions app        > "${WORK}/app-permissions.json"
   render trust app              > "${WORK}/app-trust.json"
@@ -265,6 +269,10 @@ if [[ -n "${LAMBDA_ROLE_NAME}" ]]; then
   echo " Test"
   echo "  IAM role       ${LAMBDA_ROLE_NAME}  AWSLambdaBasicExecutionRole, assumable by Lambda in this account"
 fi
+echo
+echo " People"
+echo "  IAM policy     ${DEVELOPER_BOUNDARY_NAME}  ($(size "${WORK}/boundary-permissions.json") / 6144 characters)"
+echo "                 permissions boundary for every role a person creates; attached to nothing here"
 # plan_param <name> <value, empty when only known after apply> <what that value is>
 plan_param() {
   local now; now="$(param_value "$1")"
@@ -410,6 +418,12 @@ if (( WITH_APPS )); then
     "${WORK}/app-permissions.json"
 fi
 
+# The boundary the Identity Center permission sets require on every role a person
+# creates. The guardrails deny every deploy role any change to it.
+ensure_policy "${DEVELOPER_BOUNDARY_NAME}" \
+  "Permissions boundary for roles people create, managed by aws-account-bootstrap" \
+  "${WORK}/boundary-permissions.json"
+
 if [[ -n "${LAMBDA_ROLE_NAME}" ]]; then
   ensure_role "${LAMBDA_ROLE_NAME}" "Execution role for hand-made test Lambdas. Logs only." "${WORK}/lambda-trust.json"
   aws iam attach-role-policy --role-name "${LAMBDA_ROLE_NAME}" \
@@ -476,6 +490,7 @@ for role in "${PLATFORM_ROLE_NAME}" \
             "${LAMBDA_ROLE_NAME}"; do
   [[ -n "${role}" ]] && echo "  arn:aws:iam::${ACCOUNT_ID}:role/${role}"
 done
+echo "  $(policy_arn "${DEVELOPER_BOUNDARY_NAME}")"
 [[ -n "${SG_ID}" ]] && echo "  ${SG_ID} (${SECURITY_GROUP_NAME}, ${SECURITY_GROUP_VPC_ID})"
 
 echo

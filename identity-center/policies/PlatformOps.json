@@ -2,6 +2,18 @@
   "Version": "2012-10-17",
   "Statement": [
     {
+      "Sid": "ReadTheOrganization",
+      "Effect": "Allow",
+      "Action": ["organizations:Describe*", "organizations:List*"],
+      "Resource": "*"
+    },
+    {
+      "Sid": "DenyIamUsersOutsideServicePath",
+      "Effect": "Deny",
+      "Action": "iam:CreateUser",
+      "NotResource": "arn:aws:iam::*:user/service/*"
+    },
+    {
       "Sid": "DenyLongLivedCredentials",
       "Effect": "Deny",
       "Action": [
@@ -58,8 +70,6 @@
       "Action": [
         "cloudtrail:StopLogging",
         "cloudtrail:DeleteTrail",
-        "cloudtrail:UpdateTrail",
-        "cloudtrail:PutEventSelectors",
         "guardduty:DeleteDetector",
         "guardduty:UpdateDetector",
         "guardduty:Disassociate*",

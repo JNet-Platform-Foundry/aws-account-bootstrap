@@ -1,0 +1,186 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "OpenSearchRead",
+      "Effect": "Allow",
+      "Action": ["es:Describe*", "es:List*", "es:Get*"],
+      "Resource": "*"
+    },
+    {
+      "Sid": "OpenSearchData",
+      "Effect": "Allow",
+      "Action": "es:ESHttp*",
+      "Resource": "arn:aws:es:*:*:domain/*"
+    },
+    {
+      "Sid": "DenyOpenSearchAdmin",
+      "Effect": "Deny",
+      "Action": [
+        "es:CreateDomain",
+        "es:CreateElasticsearchDomain",
+        "es:DeleteDomain",
+        "es:DeleteElasticsearchDomain",
+        "es:UpdateDomainConfig",
+        "es:UpdateElasticsearchDomainConfig",
+        "es:UpgradeDomain",
+        "es:StartServiceSoftwareUpdate",
+        "es:AddTags",
+        "es:RemoveTags",
+        "es:CreateOutboundConnection",
+        "es:DeleteOutboundConnection",
+        "es:AuthorizeVpcEndpointAccess",
+        "es:CreateVpcEndpoint",
+        "es:DeleteVpcEndpoint",
+        "es:AssociatePackage",
+        "es:DissociatePackage",
+        "es:CreatePackage",
+        "es:DeletePackage",
+        "es:PurchaseReservedInstanceOffering"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "DenyOpenSearchInClusterAdmin",
+      "Effect": "Deny",
+      "Action": "es:ESHttp*",
+      "Resource": [
+        "arn:aws:es:*:*:domain/*/_plugins/_security*",
+        "arn:aws:es:*:*:domain/*/_opendistro/_security*",
+        "arn:aws:es:*:*:domain/*/_cluster/settings*",
+        "arn:aws:es:*:*:domain/*/_snapshot*"
+      ]
+    },
+    {
+      "Sid": "OpenSearchServerless",
+      "Effect": "Allow",
+      "Action": [
+        "aoss:APIAccessAll",
+        "aoss:DashboardsAccessAll",
+        "aoss:List*",
+        "aoss:BatchGet*",
+        "aoss:Get*"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "DenyOpenSearchServerlessAdmin",
+      "Effect": "Deny",
+      "Action": ["aoss:Create*", "aoss:Delete*", "aoss:Update*"],
+      "Resource": "*"
+    },
+    {
+      "Sid": "RdsRead",
+      "Effect": "Allow",
+      "Action": [
+        "rds:Describe*",
+        "rds:List*",
+        "rds:DownloadDBLogFilePortion",
+        "pi:Get*",
+        "pi:Describe*",
+        "pi:List*"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "CloudWatchRead",
+      "Effect": "Allow",
+      "Action": [
+        "cloudwatch:Describe*",
+        "cloudwatch:Get*",
+        "cloudwatch:List*",
+        "logs:Describe*",
+        "logs:Get*",
+        "logs:List*",
+        "logs:FilterLogEvents",
+        "logs:StartQuery",
+        "logs:StopQuery",
+        "xray:Get*",
+        "xray:BatchGet*"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "S3BucketMetadata",
+      "Effect": "Allow",
+      "Action": ["s3:ListAllMyBuckets", "s3:GetBucket*"],
+      "Resource": "*"
+    },
+    {
+      "Sid": "S3List",
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "NotResource": ["{{SHARED_BUCKET_ARNS}}"]
+    },
+    {
+      "Sid": "S3ReadObjects",
+      "Effect": "Allow",
+      "Action": ["s3:GetObject", "s3:GetObjectVersion"],
+      "NotResource": ["{{STATE_BUCKET_OBJECT_ARNS}}", "{{SHARED_BUCKET_OBJECT_ARNS}}"]
+    },
+    {
+      "Sid": "S3SharedBucketsOwnPrefixList",
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": ["{{SHARED_BUCKET_ARNS}}"],
+      "Condition": {
+        "StringLike": {
+          "s3:prefix": ["{{SHARED_BUCKET_OWN_PREFIXES}}"]
+        }
+      }
+    },
+    {
+      "Sid": "S3SharedBucketsOwnPrefixRead",
+      "Effect": "Allow",
+      "Action": ["s3:GetObject", "s3:GetObjectVersion"],
+      "Resource": ["{{SHARED_BUCKET_OWN_OBJECT_ARNS}}"]
+    },
+    {
+      "Sid": "DenyStateBuckets",
+      "Effect": "Deny",
+      "Action": "s3:GetObject*",
+      "Resource": ["{{STATE_BUCKET_OBJECT_ARNS}}"]
+    },
+    {
+      "Sid": "SecretsRead",
+      "Effect": "Allow",
+      "Action": [
+        "secretsmanager:ListSecrets",
+        "secretsmanager:DescribeSecret",
+        "secretsmanager:GetResourcePolicy",
+        "secretsmanager:ListSecretVersionIds",
+        "secretsmanager:GetSecretValue"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "SecretsDecrypt",
+      "Effect": "Allow",
+      "Action": "kms:Decrypt",
+      "Resource": "*",
+      "Condition": {
+        "StringLike": {
+          "kms:ViaService": "secretsmanager.*.amazonaws.com"
+        }
+      }
+    },
+    {
+      "Sid": "ConsoleBasics",
+      "Effect": "Allow",
+      "Action": [
+        "tag:GetResources",
+        "tag:GetTagKeys",
+        "tag:GetTagValues",
+        "resource-groups:Get*",
+        "resource-groups:List*",
+        "resource-groups:Search*",
+        "ec2:DescribeVpcs",
+        "ec2:DescribeSubnets",
+        "ec2:DescribeSecurityGroups",
+        "kms:ListAliases",
+        "kms:DescribeKey"
+      ],
+      "Resource": "*"
+    }
+  ]
+}

@@ -8,7 +8,7 @@
     },
     {
       "name": "PlatformOps",
-      "description": "Platform team, production operations: every service including IAM and networking. No access keys or console passwords, no changes to the Identity Center or organization access roles, no turning off security tooling, no deleting backups or KMS keys, no billing changes, no long-term purchases.",
+      "description": "Platform team, production operations: every service including IAM, networking and the hosted-zone lifecycle. IAM users only under the /service/ path; no access keys or console passwords, no changes to the Identity Center or organization access roles, no turning off security tooling, no deleting backups or KMS keys, no billing changes, no long-term purchases.",
       "sessionDuration": "PT8H",
       "managedPolicies": [
         "arn:aws:iam::aws:policy/PowerUserAccess",
@@ -18,7 +18,7 @@
     },
     {
       "name": "DeveloperFullAccess",
-      "description": "Developers, dev accounts only: every service; IAM is read-only. No networking changes (VPCs, subnets, routes, gateways, transit gateways, VPN), no large instance, database or cache sizes, no expensive services. Can pass any role except the organization, platform and deploy roles. Cannot turn off security tooling, change Identity Center or change billing. No long-term purchases.",
+      "description": "Developers, dev accounts only: every service. IAM roles and policies only with the developer-boundary permissions boundary; no IAM users, access keys or console passwords. No networking changes (VPCs, subnets, routes, gateways, transit gateways, VPN, hosted zones), no large instance, database or cache sizes, no expensive services. Can pass any role except the organization, platform and deploy roles. Cannot turn off security tooling, change Identity Center or change billing. No long-term purchases.",
       "sessionDuration": "PT8H",
       "managedPolicies": ["arn:aws:iam::aws:policy/PowerUserAccess"],
       "inlinePolicy": "policies/DeveloperFullAccess.json"
@@ -29,6 +29,39 @@
       "sessionDuration": "PT8H",
       "managedPolicies": ["arn:aws:iam::aws:policy/ReadOnlyAccess"],
       "inlinePolicy": "policies/DeveloperReadOnly.json"
+    },
+    {
+      "name": "ProductionEngineer",
+      "description": "Production engineers, production and shared services: operate every service. IAM roles and policies only with the developer-boundary permissions boundary; no IAM users or long-lived credentials. DNS records yes, hosted zones, delegation (NS, SOA) and DNSSEC no. Cannot delete certificates, KMS keys, databases, tables, buckets, user pools, distributions, secrets, backups, VPCs, subnets, transit gateways or OpenSearch domains, nor change OpenSearch domain config or protected bucket policies. Cannot use, pass or change the deploy or Terraform roles.",
+      "sessionDuration": "PT8H",
+      "managedPolicies": ["arn:aws:iam::aws:policy/PowerUserAccess"],
+      "inlinePolicy": "policies/ProductionEngineer.json"
+    },
+    {
+      "name": "ExternalDeveloper",
+      "description": "External developers, dev accounts only: what DeveloperFullAccess allows, less IAM writes of any kind, secret values, passing the app execution role, making data public and sharing snapshots or images outside the account.",
+      "sessionDuration": "PT4H",
+      "managedPolicies": ["arn:aws:iam::aws:policy/PowerUserAccess"],
+      "inlinePolicy": "policies/ExternalDeveloper.json"
+    },
+    {
+      "name": "SharedServicesDeveloper",
+      "description": "Developers, shared services account only: use OpenSearch (search, index, Dashboards) without administering it; read-only RDS, CloudWatch, S3 and Secrets Manager. Nothing else.",
+      "sessionDuration": "PT8H",
+      "inlinePolicy": "policies/SharedServicesDeveloper.json"
+    },
+    {
+      "name": "BastionUser",
+      "description": "Developers, network account only: start the instance tagged Role=bastion and open Session Manager sessions to it. Nothing else.",
+      "sessionDuration": "PT8H",
+      "inlinePolicy": "policies/BastionUser.json"
+    },
+    {
+      "name": "NetworkingEngineer",
+      "description": "Production engineers, network account only: read-only access, plus starting the bastion and Session Manager sessions to it. No secret values.",
+      "sessionDuration": "PT8H",
+      "managedPolicies": ["arn:aws:iam::aws:policy/ReadOnlyAccess"],
+      "inlinePolicy": "policies/NetworkingEngineer.json"
     },
     {
       "name": "BillingManagement",

@@ -137,6 +137,10 @@ config_defaults() {
 
   export LAMBDA_ROLE_NAME="${LAMBDA_ROLE_NAME-lambda-test-role}"   # set to "" to skip
 
+  # The permissions boundary every role a person creates must carry. Its name is
+  # also written into the Identity Center inline policies, so rename both together.
+  export DEVELOPER_BOUNDARY_NAME="${DEVELOPER_BOUNDARY_NAME:-developer-boundary}"
+
   # Security group for VPC-attached functions. Whether an account gets one, and
   # in which VPC, is asked per account (SECURITY_GROUP, SECURITY_GROUP_VPC_ID).
   export SECURITY_GROUP_NAME="${SECURITY_GROUP_NAME:-app-default-sg}"
